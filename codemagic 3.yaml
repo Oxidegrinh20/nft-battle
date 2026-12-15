@@ -1,0 +1,120 @@
+workflows:
+  aogram-preview:
+    name: AOgram - test build (no Apple signature)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - &prepare
+        name: Generate AOgram iOS project
+        script: |
+          set -eu
+          cd "$CM_BUILD_DIR"
+          test -s index.html || { echo 'Missing index.html in repository root'; exit 1; }
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          mkdir -p AOgramApp/Sources AOgramApp/Resources
+          cp index.html AOgramApp/Resources/index.html
+          cat > AOgramApp/Sources/AOgramApp.swift <<'SWIFT'
+          import UIKit
+          import WebKit
+
+          @main
+          final class AppDelegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+              func application(_ application: UIApplication,
+                didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+                  let window = UIWindow(frame: UIScreen.main.bounds)
+                  window.rootViewController = GameController()
+                  window.makeKeyAndVisible()
+                  self.window = window
+                  return true
+              }
+          }
+
+          final class GameController: UIViewController, WKUIDelegate {
+              override func viewDidLoad() {
+                  super.viewDidLoad()
+                  view.backgroundColor = UIColor(red: 0.04, green: 0.08, blue: 0.15, alpha: 1)
+                  let config = WKWebViewConfiguration()
+                  config.websiteDataStore = .default()
+                  config.allowsInlineMediaPlayback = true
+                  let web = WKWebView(frame: .zero, configuration: config)
+                  web.uiDelegate = self
+                  web.isOpaque = false
+                  web.backgroundColor = .clear
+                  web.translatesAutoresizingMaskIntoConstraints = false
+                  view.addSubview(web)
+                  NSLayoutConstraint.activate([
+                      web.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                      web.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+                      web.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                      web.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+                  ])
+                  if let url = Bundle.main.url(forResource: "index", withExtension: "html") {
+                      web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+                  }
+              }
+              func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+                  if navigationAction.targetFrame == nil { webView.load(navigationAction.request) }
+                  return nil
+              }
+          }
+          SWIFT
+          cat > project.yml <<'SPEC'
+          name: AOgram
+          options:
+            deploymentTarget:
+              iOS: '16.0'
+          targets:
+            AOgram:
+              type: application
+              platform: iOS
+              sources:
+                - path: AOgramApp/Sources
+                - path: AOgramApp/Resources
+                  buildPhase: resources
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.oxidegrinh.aogram
+                  GENERATE_INFOPLIST_FILE: YES
+                  INFOPLIST_KEY_CFBundleDisplayName: AOgram
+                  INFOPLIST_KEY_UILaunchScreen_Generation: YES
+                  TARGETED_DEVICE_FAMILY: '1'
+                  MARKETING_VERSION: '11.0'
+                  CURRENT_PROJECT_VERSION: '1'
+                  SWIFT_VERSION: '5.0'
+          schemes:
+            AOgram:
+              build:
+                targets:
+                  AOgram: all
+          SPEC
+          xcodegen generate
+      - name: Compile for iOS simulator
+        script: |
+          set -eu
+          xcodebuild -project AOgram.xcodeproj -scheme AOgram -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir -p out
+          ditto -c -k --sequesterRsrc --keepParent build/Build/Products/Debug-iphonesimulator/AOgram.app out/AOgram-simulator.zip
+    artifacts:
+      - out/AOgram-simulator.zip
+  aogram-ipa:
+    name: AOgram - signed IPA (Apple signing required)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.oxidegrinh.aogram
+    scripts:
+      - *prepare
+      - name: Apply Apple signing profiles
+        script: xcode-project use-profiles
+      - name: Build signed IPA
+        script: xcode-project build-ipa --project AOgram.xcodeproj --scheme AOgram
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
